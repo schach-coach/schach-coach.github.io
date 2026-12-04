@@ -589,7 +589,7 @@ $$('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
    Zwei Wege parallel: PeerJS (direkt zwischen den Browsern) und öffentliche MQTT-Server als Ersatz.
    Der Weg, über den sich die Spieler zuerst finden, wird benutzt. */
 const PEER_URL='https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',MQTT_URL='https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js',PRE='schachcoach-v1-',TOPIC='schachcoach/v1/';
-const BROKERS=window.MQTT_URLS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
+const BROKERS=window.MQTT_URLS||['wss://public:public@public.cloud.shiftr.io','wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
 let NET={},netTok=0;const netReset=()=>{NET={tok:++netTok,peer:null,mq:[],chan:null,code:null,host:false,ok:false,lost:false,seen:0,tc:'0',id:Math.random().toString(36).slice(2,10)}};netReset();
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const os=h=>{$('#os').innerHTML=h};
@@ -620,7 +620,7 @@ function peerChan(c){const tok=NET.tok,ch={kind:'peer',send:d=>{if(c.open)c.send
 /* MQTT */
 function mqttStart(tok,host){
  return loadJS(MQTT_URL,'mqtt').then(()=>{if(tok!==NET.tok)return false;const base=TOPIC+NET.code,mine=base+(host?'/h':'/g'),other=base+(host?'/g':'/h');
-  return Promise.all(BROKERS.map(url=>new Promise(res=>{let c;try{c=mqtt.connect(url,{clientId:'sc_'+NET.id+'_'+Math.random().toString(36).slice(2,6),connectTimeout:8000,reconnectPeriod:3000,clean:true})}catch(e){return res(false)}
+  return Promise.all(BROKERS.map(url=>new Promise(res=>{let c;try{const um=url.match(/^(wss?:\/\/)([^:@\/]+):([^@\/]+)@(.*)$/);c=mqtt.connect(um?um[1]+um[4]:url,{...(um?{username:um[2],password:um[3]}:{}),clientId:'sc_'+NET.id+'_'+Math.random().toString(36).slice(2,6),connectTimeout:8000,reconnectPeriod:3000,clean:true})}catch(e){return res(false)}
    let first=true;const done=v=>{if(first){first=false;res(v)}};
    c.on('connect',()=>{if(tok!==NET.tok){c.end(true);return done(false)}
     c.subscribe(mine,{qos:1},err=>{if(err)return done(false);if(!NET.mq.includes(c))NET.mq.push(c);done(true);
