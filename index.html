@@ -589,6 +589,10 @@ $$('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
    Zwei Wege parallel: PeerJS (direkt zwischen den Browsern) und öffentliche MQTT-Server als Ersatz.
    Der Weg, über den sich die Spieler zuerst finden, wird benutzt. */
 const PEER_URL='https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',MQTT_URL='https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js',PRE='schachcoach-v1-',TOPIC='schachcoach/v1/';
+const APPV=3;
+(()=>{if(!/^https?:/.test(location.protocol)||inFrameCheck())return;let k='scv';try{if(sessionStorage.getItem(k)==='1')return}catch(e){}
+ fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const APPV=(\d+)/);if(m&&+m[1]>APPV){try{sessionStorage.setItem(k,'1')}catch(e){}location.replace(location.pathname+'?v='+Date.now())}}).catch(()=>{})})();
+function inFrameCheck(){try{return window.self!==window.top}catch(e){return true}}
 const BROKERS=window.MQTT_URLS||['wss://public:public@public.cloud.shiftr.io','wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
 let NET={},netTok=0;const netReset=()=>{NET={tok:++netTok,peer:null,mq:[],chan:null,code:null,host:false,ok:false,lost:false,seen:0,tc:'0',id:Math.random().toString(36).slice(2,10)}};netReset();
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -608,7 +612,7 @@ function keepOnly(ch){if(ch.kind!=='peer'&&NET.peer){try{NET.peer.destroy()}catc
 function peerStart(tok,host){
  return loadJS(PEER_URL,'Peer').then(()=>new Promise(res=>{if(tok!==NET.tok)return res(false);
   const o=window.PEER_OPTS||{};let peer;try{peer=host?new Peer(PRE+NET.code,o):new Peer(o)}catch(e){return res(false)}NET.peer=peer;
-  peer.on('open',()=>{res(true);if(!host){const c=peer.connect(PRE+NET.code,{reliable:true});peerChan(c)}});
+  peer.on('open',()=>{NET.peerOk=true;res(true);if(!host){const c=peer.connect(PRE+NET.code,{reliable:true});peerChan(c)}});
   peer.on('connection',c=>{if(!host)return;peerChan(c)});
   peer.on('error',e=>{if(e.type==='unavailable-id'&&host&&!NET.chan){/* sehr selten: Code belegt */}res(false)});
   setTimeout(()=>res(false),10000)})).catch(()=>false)}
@@ -620,10 +624,10 @@ function peerChan(c){const tok=NET.tok,ch={kind:'peer',send:d=>{if(c.open)c.send
 /* MQTT */
 function mqttStart(tok,host){
  return loadJS(MQTT_URL,'mqtt').then(()=>{if(tok!==NET.tok)return false;const base=TOPIC+NET.code,mine=base+(host?'/h':'/g'),other=base+(host?'/g':'/h');
-  return Promise.all(BROKERS.map(url=>new Promise(res=>{let c;try{const um=url.match(/^(wss?:\/\/)([^:@\/]+):([^@\/]+)@(.*)$/);c=mqtt.connect(um?um[1]+um[4]:url,{...(um?{username:um[2],password:um[3]}:{}),clientId:'sc_'+NET.id+'_'+Math.random().toString(36).slice(2,6),connectTimeout:8000,reconnectPeriod:3000,clean:true})}catch(e){return res(false)}
+  NET.mqOk=0;return Promise.all(BROKERS.map(url=>new Promise(res=>{let c;try{const um=url.match(/^(wss?:\/\/)([^:@\/]+):([^@\/]+)@(.*)$/);c=mqtt.connect(um?um[1]+um[4]:url,{...(um?{username:um[2],password:um[3]}:{}),clientId:'sc_'+NET.id+'_'+Math.random().toString(36).slice(2,6),connectTimeout:8000,reconnectPeriod:3000,clean:true})}catch(e){return res(false)}
    let first=true;const done=v=>{if(first){first=false;res(v)}};
    c.on('connect',()=>{if(tok!==NET.tok){c.end(true);return done(false)}
-    c.subscribe(mine,{qos:1},err=>{if(err)return done(false);if(!NET.mq.includes(c))NET.mq.push(c);done(true);
+    c.subscribe(mine,{qos:1},err=>{if(err)return done(false);if(!NET.mq.includes(c))NET.mq.push(c);NET.mqOk++;done(true);
      if(!host&&!NET.chan){const j=()=>{if(!NET.chan&&tok===NET.tok&&NET.mq.includes(c))c.publish(other,JSON.stringify({t:'join',_f:NET.id}),{qos:1})};j();setTimeout(j,2500);setTimeout(j,6000)}})});
    c.on('message',(tp,buf)=>{if(tok!==NET.tok)return;let d;try{d=JSON.parse(buf.toString())}catch(e){return}if(!d||!d._f||d._f===NET.id||(d._t&&d._t!==NET.id))return;
     const pf=d._f,ch=c._sc&&c._sc.peer===pf?c._sc:(c._sc={kind:'mqtt',client:c,peer:pf,send:x=>c.publish(other,JSON.stringify(Object.assign({},x,{_f:NET.id,_t:pf})),{qos:1}),close:()=>{try{c.end(true)}catch(e){}}});
@@ -633,13 +637,14 @@ function mqttStart(tok,host){
    c.on('error',()=>done(false));setTimeout(()=>done(false),9000)}))).then(r=>r.some(Boolean))}).catch(()=>false)}
 
 /* Partie erstellen / beitreten */
+const srvInfo=()=>`<small class="n">Server erreichbar: ${NET.mqOk||0} von ${BROKERS.length}${NET.peerOk?' + Direktserver':''} · Version ${APPV}</small>`;
 async function hostGame(){
  netClose();NET.host=true;NET.code=genCode();const tok=NET.tok;os('<p class="wait">Erstelle Partie …</p>');
  const p1=peerStart(tok,true),p2=mqttStart(tok,true);
  const any=await timeout(new Promise(res=>{let n=0;[p1,p2].forEach(p=>p.then(v=>{if(v)res(true);else if(++n===2)res(false)}))}),14000);
  if(tok!==NET.tok||NET.chan)return;
  if(!any){netClose();return os('<span class="r"><b>Keine Verbindung zu den Vermittlungsservern.</b></span>'+HINT+'<div class="row"><button id="oc2">Nochmal versuchen</button></div>')}
- os(`<div class="code">${NET.code}</div><div class="row"><button id="ocp">Code kopieren</button><button id="ox">Abbrechen</button></div><small class="n">Schick deinem Gegner diesen Code. Er öffnet die Seite, wählt „Online mit Code“ und gibt ihn unter „Beitreten“ ein.</small><p class="wait">Warte auf Gegner …</p>`)}
+ os(`<div class="code">${NET.code}</div><div class="row"><button id="ocp">Code kopieren</button><button id="ox">Abbrechen</button></div><small class="n">Schick deinem Gegner diesen Code. Er öffnet die Seite, wählt „Online mit Code“ und gibt ihn unter „Beitreten“ ein.</small><p class="wait">Warte auf Gegner …</p>`+srvInfo())}
 function hostJoin(ch,who){
  if(NET.chan){if(NET.partner!==who)ch.send({t:'busy'});return}
  NET.chan=ch;NET.partner=who;keepOnly(ch);
@@ -652,7 +657,7 @@ async function joinGame(){
  const [a,b]=await Promise.all([p1,p2]);if(tok!==NET.tok||NET.chan)return;
  if(!a&&!b){netClose();return os('<span class="r"><b>Keine Verbindung zu den Vermittlungsservern.</b></span>'+HINT)}
  await sleep(12000);if(tok!==NET.tok||NET.chan)return;
- os('<span class="r"><b>Keine Antwort.</b> Stimmt der Code? Ist bei deinem Gegner noch „Warte auf Gegner …“ zu sehen?</span><div class="row"><button id="oj2">Nochmal versuchen</button></div>')}
+ os('<span class="r"><b>Keine Antwort.</b> Stimmt der Code? Ist bei deinem Gegner noch „Warte auf Gegner …“ zu sehen? Habt ihr beide die Seite neu geladen (gleiche Version)?</span>'+srvInfo()+'<div class="row"><button id="oj2">Nochmal versuchen</button></div>')}
 
 /* Verbindung halten: Lebenszeichen alle 4 s, verlorene Züge erneut senden */
 setInterval(()=>{if(!NET.chan||vs!=='online')return;send({t:'ping',ply:game.history().length});
